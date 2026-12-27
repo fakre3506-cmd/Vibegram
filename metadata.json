@@ -1,0 +1,6 @@
+{
+  "name": "VibeGram",
+  "description": "Moments That Connect — a modern social networking app with photo & carousel posts, 9:16 Reels, 24h stories, explore, messaging, notifications, profiles, privacy controls, and admin moderation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
