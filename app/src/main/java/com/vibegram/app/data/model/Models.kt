@@ -1,13 +1,21 @@
 package com.vibegram.app.data.model
 
 import com.example.data.CommentEntity
+import com.example.data.ContentReportEntity
+import com.example.data.CreatorStatisticsEntity
 import com.example.data.FollowEntity
 import com.example.data.LikeEntity
 import com.example.data.PostEntity
 import com.example.data.ReelCategoryEntity
 import com.example.data.ReelEntity
+import com.example.data.ReelLikeEntity
+import com.example.data.ReelRecommendationEntity
+import com.example.data.ReelViewEntity
+import com.example.data.ReelWatchHistoryEntity
 import com.example.data.SavedPostEntity
+import com.example.data.TrendingReelEntity
 import com.example.data.UserEntity
+import com.example.data.UserInterestEntity
 import com.squareup.moshi.Json
 
 /**
@@ -311,3 +319,253 @@ fun FollowEntity.toDto(): FollowDto = FollowDto(
     followingId = followingId,
     createdAtMs = createdAt,
 )
+
+// ---- Extended Infinite Reels Engine DTOs ----
+
+data class ReelViewDto(
+    @Json(name = "reel_id") val reelId: String,
+    @Json(name = "viewer_id") val viewerId: String,
+    @Json(name = "watch_duration_ms") val watchDurationMs: Long = 0L,
+    @Json(name = "video_duration_ms") val videoDurationMs: Long = 15_000L,
+    @Json(name = "completion_percent") val completionPercent: Float = 0f,
+    @Json(name = "rewatch_count") val rewatchCount: Int = 0,
+    @Json(name = "total_watch_ms") val totalWatchMs: Long = 0L,
+    @Json(name = "is_authentic") val isAuthentic: Boolean = false,
+    @Json(name = "viewed_at_ms") val viewedAtMs: Long = System.currentTimeMillis(),
+)
+
+data class ReelWatchHistoryDto(
+    val id: String,
+    @Json(name = "user_id") val userId: String,
+    @Json(name = "reel_id") val reelId: String,
+    @Json(name = "watch_duration_ms") val watchDurationMs: Long = 0L,
+    @Json(name = "completion_percent") val completionPercent: Float = 0f,
+    val source: String = "FOR_YOU",
+    val feedback: String = "NONE",
+    @Json(name = "watched_at_ms") val watchedAtMs: Long = System.currentTimeMillis(),
+)
+
+data class ReelLikeDto(
+    @Json(name = "reel_id") val reelId: String,
+    @Json(name = "user_id") val userId: String,
+    @Json(name = "created_at_ms") val createdAtMs: Long = System.currentTimeMillis(),
+)
+
+data class UserInterestDto(
+    @Json(name = "user_id") val userId: String,
+    @Json(name = "category_id") val categoryId: String,
+    val score: Double = 0.0,
+    @Json(name = "watch_time_ms") val watchTimeMs: Long = 0L,
+    @Json(name = "like_count") val likeCount: Int = 0,
+    @Json(name = "share_count") val shareCount: Int = 0,
+    @Json(name = "comment_count") val commentCount: Int = 0,
+    @Json(name = "save_count") val saveCount: Int = 0,
+    @Json(name = "skip_count") val skipCount: Int = 0,
+    @Json(name = "not_interested_count") val notInterestedCount: Int = 0,
+    @Json(name = "updated_at_ms") val updatedAtMs: Long = System.currentTimeMillis(),
+)
+
+data class ReelRecommendationDto(
+    val id: String,
+    @Json(name = "user_id") val userId: String,
+    @Json(name = "reel_id") val reelId: String,
+    val score: Double = 0.0,
+    val source: String = "DISCOVERY",
+    val reason: String = "",
+    @Json(name = "batch_cursor") val batchCursor: Int = 0,
+    @Json(name = "shown_at_ms") val shownAtMs: Long = 0L,
+    @Json(name = "created_at_ms") val createdAtMs: Long = System.currentTimeMillis(),
+)
+
+data class TrendingReelDto(
+    @Json(name = "reel_id") val reelId: String,
+    @Json(name = "trending_score") val trendingScore: Double = 0.0,
+    @Json(name = "recent_watch_time_ms") val recentWatchTimeMs: Long = 0L,
+    @Json(name = "avg_completion_percent") val avgCompletionPercent: Float = 0f,
+    @Json(name = "engagement_score") val engagementScore: Double = 0.0,
+    @Json(name = "share_count") val shareCount: Int = 0,
+    @Json(name = "freshness_score") val freshnessScore: Double = 0.0,
+    @Json(name = "satisfaction_score") val satisfactionScore: Double = 0.0,
+    @Json(name = "admin_boost_score") val adminBoostScore: Double = 0.0,
+    @Json(name = "is_pinned_trending") val isPinnedTrending: Boolean = false,
+    @Json(name = "computed_at_ms") val computedAtMs: Long = System.currentTimeMillis(),
+)
+
+data class CreatorStatisticsDto(
+    @Json(name = "creator_id") val creatorId: String,
+    @Json(name = "total_reels") val totalReels: Int = 0,
+    @Json(name = "total_views") val totalViews: Int = 0,
+    @Json(name = "total_likes") val totalLikes: Int = 0,
+    @Json(name = "total_comments") val totalComments: Int = 0,
+    @Json(name = "total_shares") val totalShares: Int = 0,
+    @Json(name = "total_saves") val totalSaves: Int = 0,
+    @Json(name = "total_watch_time_ms") val totalWatchTimeMs: Long = 0L,
+    @Json(name = "avg_completion_percent") val avgCompletionPercent: Float = 0f,
+    @Json(name = "engagement_rate") val engagementRate: Float = 0f,
+    @Json(name = "is_featured") val isFeatured: Boolean = false,
+    @Json(name = "updated_at_ms") val updatedAtMs: Long = System.currentTimeMillis(),
+)
+
+data class ContentReportDto(
+    val id: String,
+    @Json(name = "reel_id") val reelId: String,
+    @Json(name = "reporter_id") val reporterId: String,
+    val reason: String,
+    val details: String = "",
+    val status: String = "OPEN",
+    @Json(name = "reviewed_by_admin_id") val reviewedByAdminId: String? = null,
+    @Json(name = "created_at_ms") val createdAtMs: Long = System.currentTimeMillis(),
+    @Json(name = "resolved_at_ms") val resolvedAtMs: Long = 0L,
+)
+
+fun ReelViewEntity.toDto(): ReelViewDto = ReelViewDto(
+    reelId = reelId,
+    viewerId = viewerId,
+    watchDurationMs = watchDurationMs,
+    videoDurationMs = videoDurationMs,
+    completionPercent = completionPercent,
+    rewatchCount = rewatchCount,
+    totalWatchMs = totalWatchMs,
+    isAuthentic = isAuthentic,
+    viewedAtMs = viewedAt,
+)
+
+fun ReelViewDto.toEntity(): ReelViewEntity = ReelViewEntity(
+    reelId = reelId,
+    viewerId = viewerId,
+    watchDurationMs = watchDurationMs,
+    videoDurationMs = videoDurationMs,
+    completionPercent = completionPercent,
+    rewatchCount = rewatchCount,
+    totalWatchMs = totalWatchMs,
+    isAuthentic = isAuthentic,
+    viewedAt = viewedAtMs,
+)
+
+fun ReelWatchHistoryEntity.toDto(): ReelWatchHistoryDto = ReelWatchHistoryDto(
+    id = id,
+    userId = userId,
+    reelId = reelId,
+    watchDurationMs = watchDurationMs,
+    completionPercent = completionPercent,
+    source = source,
+    feedback = feedback,
+    watchedAtMs = watchedAt,
+)
+
+fun ReelWatchHistoryDto.toEntity(): ReelWatchHistoryEntity = ReelWatchHistoryEntity(
+    id = id,
+    userId = userId,
+    reelId = reelId,
+    watchDurationMs = watchDurationMs,
+    completionPercent = completionPercent,
+    source = source,
+    feedback = feedback,
+    watchedAt = watchedAtMs,
+)
+
+fun ReelLikeEntity.toDto(): ReelLikeDto = ReelLikeDto(
+    reelId = reelId,
+    userId = userId,
+    createdAtMs = createdAt,
+)
+
+fun ReelLikeDto.toEntity(): ReelLikeEntity = ReelLikeEntity(
+    reelId = reelId,
+    userId = userId,
+    createdAt = createdAtMs,
+)
+
+fun UserInterestEntity.toDto(): UserInterestDto = UserInterestDto(
+    userId = userId,
+    categoryId = categoryId,
+    score = score,
+    watchTimeMs = watchTimeMs,
+    likeCount = likeCount,
+    shareCount = shareCount,
+    commentCount = commentCount,
+    saveCount = saveCount,
+    skipCount = skipCount,
+    notInterestedCount = notInterestedCount,
+    updatedAtMs = updatedAt,
+)
+
+fun UserInterestDto.toEntity(): UserInterestEntity = UserInterestEntity(
+    userId = userId,
+    categoryId = categoryId,
+    score = score,
+    watchTimeMs = watchTimeMs,
+    likeCount = likeCount,
+    shareCount = shareCount,
+    commentCount = commentCount,
+    saveCount = saveCount,
+    skipCount = skipCount,
+    notInterestedCount = notInterestedCount,
+    updatedAt = updatedAtMs,
+)
+
+fun ReelRecommendationDto.toEntity(): ReelRecommendationEntity = ReelRecommendationEntity(
+    id = id,
+    userId = userId,
+    reelId = reelId,
+    score = score,
+    source = source,
+    reason = reason,
+    batchCursor = batchCursor,
+    shownAt = shownAtMs,
+    createdAt = createdAtMs,
+)
+
+fun TrendingReelDto.toEntity(): TrendingReelEntity = TrendingReelEntity(
+    reelId = reelId,
+    trendingScore = trendingScore,
+    recentWatchTimeMs = recentWatchTimeMs,
+    avgCompletionPercent = avgCompletionPercent,
+    engagementScore = engagementScore,
+    shareCount = shareCount,
+    freshnessScore = freshnessScore,
+    satisfactionScore = satisfactionScore,
+    adminBoostScore = adminBoostScore,
+    isPinnedTrending = isPinnedTrending,
+    computedAt = computedAtMs,
+)
+
+fun CreatorStatisticsDto.toEntity(): CreatorStatisticsEntity = CreatorStatisticsEntity(
+    creatorId = creatorId,
+    totalReels = totalReels,
+    totalViews = totalViews,
+    totalLikes = totalLikes,
+    totalComments = totalComments,
+    totalShares = totalShares,
+    totalSaves = totalSaves,
+    totalWatchTimeMs = totalWatchTimeMs,
+    avgCompletionPercent = avgCompletionPercent,
+    engagementRate = engagementRate,
+    isFeatured = isFeatured,
+    updatedAt = updatedAtMs,
+)
+
+fun ContentReportEntity.toDto(): ContentReportDto = ContentReportDto(
+    id = id,
+    reelId = reelId,
+    reporterId = reporterId,
+    reason = reason,
+    details = details,
+    status = status,
+    reviewedByAdminId = reviewedByAdminId.takeIf { it.isNotBlank() },
+    createdAtMs = createdAt,
+    resolvedAtMs = resolvedAt ?: 0L,
+)
+
+fun ContentReportDto.toEntity(): ContentReportEntity = ContentReportEntity(
+    id = id,
+    reelId = reelId,
+    reporterId = reporterId,
+    reason = reason,
+    details = details,
+    status = status,
+    reviewedByAdminId = reviewedByAdminId.orEmpty(),
+    createdAt = createdAtMs,
+    resolvedAt = resolvedAtMs.takeIf { it > 0L },
+)
+

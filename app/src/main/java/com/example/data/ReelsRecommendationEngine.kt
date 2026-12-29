@@ -28,6 +28,12 @@ data class ReelsRecommendationItem(
     val reason: String,
 )
 
+data class ReelsBatchResult(
+    val items: List<ReelsRecommendationItem>,
+    val nextCursor: ReelsCursor,
+    val hasMore: Boolean,
+)
+
 data class ReelUiMetadata(
     val reel: ReelEntity,
     val categoryName: String = "Entertainment",
@@ -49,6 +55,26 @@ object ReelsRecommendationEngine {
 
     const val MIN_AUTHENTIC_WATCH_MS = 1_500L
     const val SHORT_VIDEO_THRESHOLD_MS = 3_000L
+
+    /**
+     * Selects the optimal playback URI based on user quality preference, metered network status,
+     * and slow-network fallback state. Never invents URLs.
+     */
+    fun resolveEffectiveReelUri(
+        mediaUri: String,
+        lowQualityUri: String,
+        qualityMode: ReelQualityMode,
+        isMeteredNetwork: Boolean = false,
+        forceLowQuality: Boolean = false,
+    ): String {
+        val hasLow = lowQualityUri.isNotBlank()
+        return when {
+            forceLowQuality && hasLow -> lowQualityUri
+            qualityMode == ReelQualityMode.DATA_SAVER && hasLow -> lowQualityUri
+            qualityMode == ReelQualityMode.AUTO && isMeteredNetwork && hasLow -> lowQualityUri
+            else -> mediaUri
+        }
+    }
 
     fun isAuthenticView(watchDurationMs: Long, videoDurationMs: Long): Boolean {
         if (watchDurationMs <= 0L) return false
@@ -261,7 +287,7 @@ object ReelsRecommendationEngine {
     }
 
     /**
-     * Prevents repeating the same category more than twice in a row and weaves
+     * Prevents repeating the same category or creator more than twice in a row and weaves
      * multiple content sources (Following, Trending, Interest, Fresh, New Creator, Discovery).
      */
     fun diversifyAndMix(ranked: List<ReelsRecommendationItem>): List<ReelsRecommendationItem> {
@@ -270,22 +296,52 @@ object ReelsRecommendationEngine {
         val result = ArrayList<ReelsRecommendationItem>(ranked.size)
 
         while (remaining.isNotEmpty()) {
-            val lastCat = result.lastOrNull()?.reel?.categoryId
-            val secondLastCat = result.getOrNull(result.lastIndex - 1)?.reel?.categoryId
-            val lastSource = result.lastOrNull()?.source
+            val last = result.lastOrNull()
+            val secondLast = result.getOrNull(result.lastIndex - 1)
+            val lastCat = last?.reel?.categoryId
+            val secondLastCat = secondLast?.reel?.categoryId
+            val lastCreator = last?.reel?.creatorId
+            val secondLastCreator = secondLast?.reel?.creatorId
+            val lastSource = last?.source
+
+            val avoidCat = lastCat != null && lastCat == secondLastCat
+            val avoidCreator = lastCreator != null && lastCreator == secondLastCreator
 
             val pickIdx = when {
-                // Avoid 3 consecutive items in the same category
-                lastCat != null && lastCat == secondLastCat -> {
-                    remaining.indexOfFirst { it.reel.categoryId != lastCat }.takeIf { it >= 0 } ?: 0
+                avoidCat && avoidCreator -> {
+                    remaining.indexOfFirst { it.reel.categoryId != lastCat && it.reel.creatorId != lastCreator }
+                        .takeIf { it >= 0 }
+                        ?: remaining.indexOfFirst { it.reel.categoryId != lastCat }.takeIf { it >= 0 }
+                        ?: remaining.indexOfFirst { it.reel.creatorId != lastCreator }.takeIf { it >= 0 }
+                        ?: 0
                 }
-                // Encourage mixing categories and sources among top 6 candidates
+                avoidCat -> {
+                    remaining.indexOfFirst { it.reel.categoryId != lastCat && it.reel.creatorId != lastCreator }
+                        .takeIf { it >= 0 }
+                        ?: remaining.indexOfFirst { it.reel.categoryId != lastCat }.takeIf { it >= 0 }
+                        ?: 0
+                }
+                avoidCreator -> {
+                    remaining.indexOfFirst { it.reel.creatorId != lastCreator && it.reel.categoryId != lastCat }
+                        .takeIf { it >= 0 }
+                        ?: remaining.indexOfFirst { it.reel.creatorId != lastCreator }.takeIf { it >= 0 }
+                        ?: 0
+                }
+                // Encourage mixing categories, creators, and sources among top 6 candidates
                 lastCat != null && remaining.size > 1 -> {
                     val window = remaining.take(6)
-                    val diffBoth = window.indexOfFirst { it.reel.categoryId != lastCat && it.source != lastSource }
+                    val diffAll = window.indexOfFirst {
+                        it.reel.categoryId != lastCat &&
+                            it.reel.creatorId != lastCreator &&
+                            it.source != lastSource
+                    }
+                    val diffCatSource = window.indexOfFirst {
+                        it.reel.categoryId != lastCat && it.source != lastSource
+                    }
                     val diffCat = window.indexOfFirst { it.reel.categoryId != lastCat }
                     when {
-                        diffBoth >= 0 -> diffBoth
+                        diffAll >= 0 -> diffAll
+                        diffCatSource >= 0 -> diffCatSource
                         diffCat >= 0 -> diffCat
                         else -> 0
                     }

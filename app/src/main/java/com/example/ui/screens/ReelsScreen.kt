@@ -984,6 +984,13 @@ private fun RecommendedCreatorsOverlay(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                                if (stats != null && (stats.totalViews > 0 || stats.totalLikes > 0)) {
+                                    Text(
+                                        text = "Avg watch ${stats.avgCompletionPercent.toInt()}% · Engagement ${"%.1f".format(stats.engagementRate)}%",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = VeloTeal,
+                                    )
+                                }
                             }
                             Button(
                                 onClick = { onToggleFollow(creator.id) },

@@ -1,6 +1,8 @@
 package com.example.ui.components
 
+import android.content.Context
 import android.media.MediaPlayer
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.widget.VideoView
 import androidx.compose.animation.AnimatedVisibility
@@ -53,11 +55,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.ReelQualityMode
+import com.example.data.ReelsRecommendationEngine
 import com.example.ui.theme.VeloCoral
 import kotlinx.coroutines.delay
 
@@ -66,7 +70,7 @@ import kotlinx.coroutines.delay
  * - Auto-play on active page, pause/resume on single tap, double-tap heart burst to like
  * - Sound mute/unmute synchronized with remembered preference
  * - Live playback progress bar and buffering / slow-network retry UI
- * - Adaptive quality URI selection (Auto / Data Saver / HD)
+ * - Adaptive quality URI selection (Auto metered-aware / Data Saver / HD) + auto fallback
  * - Immediate MediaPlayer/VideoView release when offscreen to keep memory usage low
  * - Watch duration & completion percentage callback for authentic views & recommendations
  */
@@ -83,15 +87,28 @@ fun ReelVideoPlayer(
     onWatchProgressReport: (watchDurationMs: Long, videoDurationMs: Long, rewatched: Boolean) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier,
 ) {
-    val resolvedUri = remember(mediaUri, lowQualityUri, qualityMode) {
-        when {
-            qualityMode == ReelQualityMode.DATA_SAVER && lowQualityUri.isNotBlank() -> lowQualityUri
-            else -> mediaUri
-        }
+    val context = LocalContext.current
+    val isMeteredNetwork = remember(context, isActive, qualityMode) {
+        runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.isActiveNetworkMetered ?: false
+        }.getOrDefault(false)
+    }
+    var forceLowQuality by remember(mediaUri, qualityMode) { mutableStateOf(false) }
+
+    val resolvedUri = remember(mediaUri, lowQualityUri, qualityMode, isMeteredNetwork, forceLowQuality) {
+        ReelsRecommendationEngine.resolveEffectiveReelUri(
+            mediaUri = mediaUri,
+            lowQualityUri = lowQualityUri,
+            qualityMode = qualityMode,
+            isMeteredNetwork = isMeteredNetwork,
+            forceLowQuality = forceLowQuality,
+        )
     }
 
     var isPlaying by remember(resolvedUri, isActive) { mutableStateOf(isActive) }
     var isBuffering by remember(resolvedUri) { mutableStateOf(isActive && resolvedUri.isNotBlank()) }
+    var showSlowNetworkHint by remember(resolvedUri) { mutableStateOf(false) }
     var hasError by remember(resolvedUri) { mutableStateOf(false) }
     var retryToken by remember(resolvedUri) { mutableIntStateOf(0) }
     var progress by remember(resolvedUri) { mutableFloatStateOf(0f) }
@@ -103,6 +120,17 @@ fun ReelVideoPlayer(
 
     var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
     var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
+
+    // Surface a slow-internet hint after 6s of continuous buffering on the active Reel
+    LaunchedEffect(isActive, isBuffering, hasError, resolvedUri, retryToken) {
+        showSlowNetworkHint = false
+        if (isActive && isBuffering && !hasError && resolvedUri.isNotBlank()) {
+            delay(6_000L)
+            if (isBuffering && !hasError) {
+                showSlowNetworkHint = true
+            }
+        }
+    }
 
     LaunchedEffect(isActive) {
         isPlaying = isActive
@@ -222,8 +250,14 @@ fun ReelVideoPlayer(
                                 false
                             }
                             setOnErrorListener { _, _, _ ->
-                                isBuffering = false
-                                hasError = true
+                                if (!forceLowQuality && lowQualityUri.isNotBlank() && resolvedUri != lowQualityUri) {
+                                    forceLowQuality = true
+                                    isBuffering = true
+                                    hasError = false
+                                } else {
+                                    isBuffering = false
+                                    hasError = true
+                                }
                                 true
                             }
                             videoViewRef = this
@@ -256,9 +290,38 @@ fun ReelVideoPlayer(
                     strokeWidth = 3.dp,
                     modifier = Modifier.size(38.dp),
                 )
-                if (qualityMode == ReelQualityMode.DATA_SAVER) {
+                if (qualityMode == ReelQualityMode.DATA_SAVER || forceLowQuality) {
                     Spacer(Modifier.height(6.dp))
                     Text("Data Saver mode", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.85f))
+                } else if (showSlowNetworkHint) {
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color.Black.copy(alpha = 0.72f),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = "Slow connection detected",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                            )
+                            if (lowQualityUri.isNotBlank() && resolvedUri != lowQualityUri) {
+                                TextButton(
+                                    onClick = {
+                                        forceLowQuality = true
+                                        isBuffering = true
+                                        showSlowNetworkHint = false
+                                    },
+                                    colors = ButtonDefaults.textButtonColors(contentColor = VeloCoral),
+                                ) {
+                                    Text("Switch to Data Saver")
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

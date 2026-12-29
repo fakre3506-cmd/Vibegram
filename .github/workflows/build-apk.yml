@@ -47,6 +47,9 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
+      - name: Run Reels Engine tests
+        run: ./gradlew --no-daemon testDebugUnitTest --tests "com.example.Phase8ReelsEngineRobolectricTest"
+
       - name: Build debug APK
         run: ./gradlew --no-daemon assembleDebug
 

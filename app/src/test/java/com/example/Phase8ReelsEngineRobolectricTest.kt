@@ -372,4 +372,158 @@ class Phase8ReelsEngineRobolectricTest {
         repo.reelsEngine.setQualityMode(ReelQualityMode.HIGH)
         assertEquals(ReelQualityMode.HIGH, prefs.reelQualityMode.first())
     }
+
+    @Test
+    fun cursorPaginationDoesNotStopEarlyWhenNotInterestedOrBlockedReelsAppear() = runTest {
+        val viewer = createUser("Viewer One", "viewerone", "viewer1@vibegram.app")
+        val bob = createUser("Bob Creator", "bobcreator", "bob@vibegram.app")
+        val carol = createUser("Carol Creator", "carolcreator", "carol@vibegram.app")
+        repo.initializeDefaults()
+
+        val allIds = mutableListOf<String>()
+        for (i in 1..12) {
+            val author = if (i <= 5) bob else carol
+            val post = publishReel(
+                authorId = author.id,
+                caption = "Infinite Reel #$i",
+                categoryId = if (i % 2 == 0) "cat_comedy" else "cat_travel",
+                mediaIndex = i,
+            )
+            allIds.add(post.id)
+            // Ensure strictly distinct timestamps for deterministic cursor ordering
+            kotlinx.coroutines.delay(5)
+        }
+
+        // Mark 3 newest reels Not Interested so they fall inside the first cursor page
+        val newest3 = allIds.takeLast(3)
+        newest3.forEach { repo.reelsEngine.recordNotInterested(viewer.id, it) }
+
+        val firstBatch = repo.reelsEngine.loadNextReelsBatchWithMeta(
+            userId = viewer.id,
+            cursor = ReelsCursor(pageSize = 4),
+            alreadyLoadedIds = emptySet(),
+        )
+        assertEquals(4, firstBatch.items.size)
+        assertTrue("Expected hasMore=true when eligible DB rows remain", firstBatch.hasMore)
+        assertTrue(firstBatch.items.none { it.reel.id in newest3 })
+
+        val seen = firstBatch.items.map { it.reel.id }.toMutableSet()
+        val secondBatch = repo.reelsEngine.loadNextReelsBatchWithMeta(
+            userId = viewer.id,
+            cursor = firstBatch.nextCursor,
+            alreadyLoadedIds = seen,
+        )
+        assertTrue(secondBatch.items.isNotEmpty())
+        assertTrue(secondBatch.items.none { it.reel.id in seen })
+        seen.addAll(secondBatch.items.map { it.reel.id })
+
+        val thirdBatch = repo.reelsEngine.loadNextReelsBatchWithMeta(
+            userId = viewer.id,
+            cursor = secondBatch.nextCursor,
+            alreadyLoadedIds = seen,
+        )
+        assertTrue(thirdBatch.items.none { it.reel.id in seen })
+        seen.addAll(thirdBatch.items.map { it.reel.id })
+        assertEquals(9, seen.size) // 12 total - 3 Not Interested = 9 unique eligible reels
+        assertFalse("Expected hasMore=false once real DB is exhausted", thirdBatch.hasMore)
+    }
+
+    @Test
+    fun newlyPublishedPublicReelsDiscoveredWithoutFullReload() = runTest {
+        val viewer = createUser("Viewer One", "viewerone", "viewer1@vibegram.app")
+        val bob = createUser("Bob Creator", "bobcreator", "bob@vibegram.app")
+        val carol = createUser("Carol Creator", "carolcreator", "carol@vibegram.app")
+        repo.initializeDefaults()
+
+        val initialPost = publishReel(bob.id, "Initial Reel", "cat_music", mediaIndex = 1)
+        val initialTime = initialPost.createdAt
+        kotlinx.coroutines.delay(10)
+
+        val freshPublic = publishReel(bob.id, "Brand New Public Reel", "cat_dance", audience = PostAudience.PUBLIC, mediaIndex = 2)
+        val freshPrivate = publishReel(carol.id, "Private Reel", "cat_lifestyle", audience = PostAudience.PRIVATE, mediaIndex = 3)
+
+        val discovered = repo.reelsEngine.checkForNewPublicReels(
+            userId = viewer.id,
+            sinceCreatedAt = initialTime,
+            alreadyLoadedIds = setOf(initialPost.id),
+        )
+        assertEquals(1, discovered.size)
+        assertEquals(freshPublic.id, discovered.first().reel.id)
+        assertTrue(discovered.none { it.reel.id == freshPrivate.id })
+    }
+
+    @Test
+    fun creatorDiversityPreventsThreeConsecutiveReelsFromSameCreator() = runTest {
+        val bob = createUser("Bob Creator", "bobcreator", "bob@vibegram.app")
+        val carol = createUser("Carol Creator", "carolcreator", "carol@vibegram.app")
+        repo.initializeDefaults()
+
+        val b1 = publishReel(bob.id, "Bob 1", "cat_comedy", mediaIndex = 1)
+        val b2 = publishReel(bob.id, "Bob 2", "cat_dance", mediaIndex = 2)
+        val b3 = publishReel(bob.id, "Bob 3", "cat_food", mediaIndex = 3)
+        val b4 = publishReel(bob.id, "Bob 4", "cat_travel", mediaIndex = 4)
+        val c1 = publishReel(carol.id, "Carol 1", "cat_technology", mediaIndex = 5)
+        val c2 = publishReel(carol.id, "Carol 2", "cat_music", mediaIndex = 6)
+
+        val items = listOf(b1, b2, b3, b4, c1, c2).mapIndexed { idx, post ->
+            val reel = db.veloDao().getReelById(post.id)!!
+            com.example.data.ReelsRecommendationItem(
+                reel = reel,
+                score = 100.0 - idx,
+                source = if (idx < 4) "TRENDING" else "DISCOVERY",
+                reason = "test",
+            )
+        }
+        val mixed = ReelsRecommendationEngine.diversifyAndMix(items)
+        for (i in 2 until mixed.size) {
+            val sameCreator = mixed[i].reel.creatorId == mixed[i - 1].reel.creatorId &&
+                mixed[i].reel.creatorId == mixed[i - 2].reel.creatorId
+            assertFalse("Three consecutive items share creator ${mixed[i].reel.creatorId}", sameCreator)
+        }
+    }
+
+    @Test
+    fun adaptiveQualitySelectorHandlesAutoMeteredDataSaverAndFallback() {
+        val hd = "https://cdn.example.com/reel_hd.mp4"
+        val sd = "https://cdn.example.com/reel_sd.mp4"
+
+        assertEquals(hd, ReelsRecommendationEngine.resolveEffectiveReelUri(hd, sd, ReelQualityMode.AUTO, isMeteredNetwork = false))
+        assertEquals(sd, ReelsRecommendationEngine.resolveEffectiveReelUri(hd, sd, ReelQualityMode.AUTO, isMeteredNetwork = true))
+        assertEquals(sd, ReelsRecommendationEngine.resolveEffectiveReelUri(hd, sd, ReelQualityMode.DATA_SAVER, isMeteredNetwork = false))
+        assertEquals(hd, ReelsRecommendationEngine.resolveEffectiveReelUri(hd, sd, ReelQualityMode.HIGH, isMeteredNetwork = true))
+        assertEquals(sd, ReelsRecommendationEngine.resolveEffectiveReelUri(hd, sd, ReelQualityMode.HIGH, forceLowQuality = true))
+        assertEquals(hd, ReelsRecommendationEngine.resolveEffectiveReelUri(hd, "", ReelQualityMode.DATA_SAVER, isMeteredNetwork = true))
+    }
+
+    @Test
+    fun supabaseSchemaContainsAllTenReelsTablesAndAllFortySevenCategories() {
+        val candidates = listOf(
+            java.io.File("src/main/java/com/vibegram/app/supabase/schema.sql"),
+            java.io.File("app/src/main/java/com/vibegram/app/supabase/schema.sql"),
+        )
+        val schemaFile = candidates.firstOrNull { it.isFile }
+        assertNotNull("Expected schema.sql to exist", schemaFile)
+        val sql = schemaFile!!.readText()
+
+        val requiredTables = listOf(
+            "reels",
+            "reel_views",
+            "reel_watch_history",
+            "reel_likes",
+            "reel_categories",
+            "user_interests",
+            "reel_recommendations",
+            "trending_reels",
+            "creator_statistics",
+            "content_reports",
+        )
+        requiredTables.forEach { table ->
+            assertTrue("Missing table public.$table in schema.sql", sql.contains("create table if not exists public.$table"))
+        }
+        assertTrue("Missing get_reels_page RPC", sql.contains("function public.get_reels_page"))
+
+        DefaultReelCategories.all.forEach { (id, _, _) ->
+            assertTrue("Missing seeded category '$id' in schema.sql", sql.contains("'$id'"))
+        }
+    }
 }

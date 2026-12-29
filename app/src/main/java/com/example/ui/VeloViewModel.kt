@@ -2003,7 +2003,32 @@ class VeloViewModel(application: Application) : AndroidViewModel(application) {
         val uid = uiState.value.currentUser?.id ?: return
         val current = _reelsPaging.value
         val categoryChanged = lastReelsBatchCategory != categoryId
-        if (!forceReset && !categoryChanged && (current.isLoading || !current.hasMore)) return
+        if (!forceReset && !categoryChanged && current.isLoading) return
+        if (!forceReset && !categoryChanged && !current.hasMore) {
+            // Check for newly published public Reels even after initial cursor exhaustion
+            val newestKnown = uiState.value.reels
+                .filter { it.post.id in current.orderedIds }
+                .maxOfOrNull { it.post.createdAt } ?: return
+            viewModelScope.launch {
+                val newlyPublished = runCatching {
+                    repository.reelsEngine.checkForNewPublicReels(
+                        userId = uid,
+                        sinceCreatedAt = newestKnown,
+                        alreadyLoadedIds = current.orderedIds.toSet(),
+                        categoryFilterId = categoryId,
+                    )
+                }.getOrDefault(emptyList())
+                if (newlyPublished.isNotEmpty()) {
+                    val latest = _reelsPaging.value
+                    _reelsPaging.value = latest.copy(
+                        orderedIds = (newlyPublished.map { it.reel.id } + latest.orderedIds).distinct(),
+                        sourceById = latest.sourceById + newlyPublished.associate { it.reel.id to (it.source to it.reason) },
+                        lastRefreshedAt = System.currentTimeMillis(),
+                    )
+                }
+            }
+            return
+        }
 
         lastReelsBatchCategory = categoryId
         val startState = if (forceReset || categoryChanged) {
@@ -2014,8 +2039,8 @@ class VeloViewModel(application: Application) : AndroidViewModel(application) {
         _reelsPaging.value = startState
 
         viewModelScope.launch {
-            val (batch, nextCursor) = runCatching {
-                repository.reelsEngine.loadNextReelsBatch(
+            val batchResult = runCatching {
+                repository.reelsEngine.loadNextReelsBatchWithMeta(
                     userId = uid,
                     cursor = startState.cursor,
                     categoryFilterId = categoryId,
@@ -2026,13 +2051,13 @@ class VeloViewModel(application: Application) : AndroidViewModel(application) {
                 toast("Unable to load more reels right now. Check connection and retry.")
                 return@launch
             }
-            val mergedIds = (startState.orderedIds + batch.map { it.reel.id }).distinct()
-            val mergedSources = startState.sourceById + batch.associate { it.reel.id to (it.source to it.reason) }
+            val mergedIds = (startState.orderedIds + batchResult.items.map { it.reel.id }).distinct()
+            val mergedSources = startState.sourceById + batchResult.items.associate { it.reel.id to (it.source to it.reason) }
             _reelsPaging.value = startState.copy(
                 orderedIds = mergedIds,
                 sourceById = mergedSources,
-                cursor = nextCursor,
-                hasMore = batch.size >= startState.cursor.pageSize,
+                cursor = batchResult.nextCursor,
+                hasMore = batchResult.hasMore,
                 isLoading = false,
                 lastRefreshedAt = System.currentTimeMillis(),
             )

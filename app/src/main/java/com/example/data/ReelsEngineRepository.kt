@@ -90,7 +90,8 @@ class ReelsEngineRepository(
 
     /**
      * Fetches the next cursor-based batch of eligible public reels directly from SQLite.
-     * Enforces blocks, privacy, removed status, and Not Interested filtering without loading all rows unnecessarily.
+     * Enforces blocks, privacy, removed status, and Not Interested filtering inside the cursor
+     * scan loop so filtered rows never shrink a batch or falsely terminate the infinite feed.
      */
     suspend fun loadNextReelsBatch(
         userId: String,
@@ -98,9 +99,28 @@ class ReelsEngineRepository(
         categoryFilterId: String? = null,
         alreadyLoadedIds: Set<String> = emptySet(),
     ): Pair<List<ReelsRecommendationItem>, ReelsCursor> {
+        val result = loadNextReelsBatchWithMeta(
+            userId = userId,
+            cursor = cursor,
+            categoryFilterId = categoryFilterId,
+            alreadyLoadedIds = alreadyLoadedIds,
+        )
+        return result.items to result.nextCursor
+    }
+
+    suspend fun loadNextReelsBatchWithMeta(
+        userId: String,
+        cursor: ReelsCursor,
+        categoryFilterId: String? = null,
+        alreadyLoadedIds: Set<String> = emptySet(),
+    ): ReelsBatchResult {
         ensureSeededCategories()
         val blockedIds = collectBlockedIds(userId)
         val followingIds = collectFollowingIds(userId)
+        val notInterestedIds = dao.getWatchHistoryForUser(userId)
+            .filter { it.feedback == "NOT_INTERESTED" }
+            .map { it.reelId }
+            .toSet()
         val activePosts = dao.observeAllActivePosts().firstOrNull().orEmpty()
             .filter { it.type == "REEL" && !it.isDeleted && !it.isHidden }
             .associateBy { it.id }
@@ -109,6 +129,7 @@ class ReelsEngineRepository(
         val seenInThisCall = alreadyLoadedIds.toMutableSet()
         var scanCursor = cursor
         val chunkSize = cursor.pageSize.coerceAtLeast(1)
+        var databaseExhausted = false
 
         while (collectedEligible.size < cursor.pageSize) {
             val rawBatch = if (!categoryFilterId.isNullOrBlank()) {
@@ -116,7 +137,10 @@ class ReelsEngineRepository(
             } else {
                 dao.getReelsPage(scanCursor.lastCreatedAt, scanCursor.lastReelId, chunkSize)
             }
-            if (rawBatch.isEmpty()) break
+            if (rawBatch.isEmpty()) {
+                databaseExhausted = true
+                break
+            }
 
             var consumed = 0
             for (reel in rawBatch) {
@@ -135,6 +159,7 @@ class ReelsEngineRepository(
                 if (!reel.isRemoved &&
                     audienceOk &&
                     reel.creatorId !in blockedIds &&
+                    reel.id !in notInterestedIds &&
                     seenInThisCall.add(reel.id)
                 ) {
                     collectedEligible.add(reel)
@@ -142,12 +167,23 @@ class ReelsEngineRepository(
                 }
             }
 
-            if (consumed < rawBatch.size) break
-            if (rawBatch.size < chunkSize) break
+            if (consumed < rawBatch.size) {
+                // Unconsumed rows remain in rawBatch -> DB definitely has more rows.
+                databaseExhausted = false
+                break
+            }
+            if (rawBatch.size < chunkSize) {
+                databaseExhausted = true
+                break
+            }
         }
 
         if (collectedEligible.isEmpty()) {
-            return emptyList<ReelsRecommendationItem>() to scanCursor
+            return ReelsBatchResult(
+                items = emptyList(),
+                nextCursor = scanCursor,
+                hasMore = !databaseExhausted,
+            )
         }
 
         val mixed = scoreAndMix(
@@ -175,7 +211,60 @@ class ReelsEngineRepository(
                 }
             )
         }
-        return mixed to scanCursor
+        return ReelsBatchResult(
+            items = mixed,
+            nextCursor = scanCursor,
+            hasMore = !databaseExhausted,
+        )
+    }
+
+    /**
+     * Checks for newly published eligible public/followed Reels created after [sinceCreatedAt]
+     * so the infinite feed can surface fresh uploads without reloading the entire feed.
+     */
+    suspend fun checkForNewPublicReels(
+        userId: String,
+        sinceCreatedAt: Long,
+        alreadyLoadedIds: Set<String> = emptySet(),
+        categoryFilterId: String? = null,
+        limit: Int = 20,
+    ): List<ReelsRecommendationItem> {
+        if (sinceCreatedAt <= 0L) return emptyList()
+        val rawNew = dao.getReelsAfterTimestamp(sinceCreatedAt, limit)
+        if (rawNew.isEmpty()) return emptyList()
+
+        val blockedIds = collectBlockedIds(userId)
+        val followingIds = collectFollowingIds(userId)
+        val notInterestedIds = dao.getWatchHistoryForUser(userId)
+            .filter { it.feedback == "NOT_INTERESTED" }
+            .map { it.reelId }
+            .toSet()
+        val activePosts = dao.observeAllActivePosts().firstOrNull().orEmpty()
+            .filter { it.type == "REEL" && !it.isDeleted && !it.isHidden }
+            .associateBy { it.id }
+
+        val eligible = rawNew.filter { reel ->
+            val post = activePosts[reel.postId]
+            val audienceOk = when (post?.audience ?: "PUBLIC") {
+                "PRIVATE" -> reel.creatorId == userId
+                "FOLLOWERS" -> reel.creatorId == userId || reel.creatorId in followingIds
+                else -> true
+            }
+            val categoryOk = categoryFilterId.isNullOrBlank() || reel.categoryId == categoryFilterId
+            !reel.isRemoved &&
+                audienceOk &&
+                categoryOk &&
+                reel.creatorId !in blockedIds &&
+                reel.id !in notInterestedIds &&
+                reel.id !in alreadyLoadedIds
+        }
+        if (eligible.isEmpty()) return emptyList()
+        return scoreAndMix(
+            userId = userId,
+            eligibleReels = eligible,
+            followingIds = followingIds,
+            excludeIds = alreadyLoadedIds,
+        )
     }
 
     /**
@@ -245,7 +334,7 @@ class ReelsEngineRepository(
 
         val allLikes = dao.observeAllLikes().firstOrNull().orEmpty().groupingBy { it.postId }.eachCount()
         val allComments = dao.observeAllComments().firstOrNull().orEmpty().groupingBy { it.postId }.eachCount()
-        val allSaved = dao.observeSavedPosts(userId).firstOrNull().orEmpty().groupingBy { it.postId }.eachCount()
+        val allSaved = dao.observeAllSavedPosts().firstOrNull().orEmpty().groupingBy { it.postId }.eachCount()
         val shareCountByReel = dao.getAllShareEvents().groupingBy { it.reelId }.eachCount()
 
         return ReelsRecommendationEngine.buildMixedRecommendations(
@@ -451,7 +540,7 @@ class ReelsEngineRepository(
         val existing = dao.getTrendingReel(reelId)
         val views = dao.getViewsForReel(reelId)
         val likes = dao.countReelLikes(reelId)
-        val comments = dao.observeAllComments().firstOrNull().orEmpty().count { it.postId == reelId }
+        val comments = dao.countCommentsForPost(reelId)
         val saves = dao.countSavesForPost(reelId)
         val notInterestedCount = dao.getNotInterestedForReel(reelId).size
         val openReports = dao.getOpenContentReportsForReel(reelId).size
@@ -486,7 +575,6 @@ class ReelsEngineRepository(
             )
             return
         }
-        val allComments = dao.observeAllComments().firstOrNull().orEmpty()
         var totalViews = 0
         var totalLikes = 0
         var totalComments = 0
@@ -501,7 +589,7 @@ class ReelsEngineRepository(
             totalWatchMs += views.sumOf { it.totalWatchMs.coerceAtLeast(it.watchDurationMs) }
             completionValues.addAll(views.map { it.completionPercent })
             totalLikes += dao.countReelLikes(reel.id)
-            totalComments += allComments.count { it.postId == reel.id }
+            totalComments += dao.countCommentsForPost(reel.id)
             totalShares += dao.countSharesForReel(reel.id)
             totalSaves += dao.countSavesForPost(reel.id)
         }

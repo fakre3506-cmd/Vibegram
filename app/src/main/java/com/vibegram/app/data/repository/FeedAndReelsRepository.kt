@@ -1,24 +1,34 @@
 package com.vibegram.app.data.repository
 
+import com.example.data.ContentReportEntity
 import com.example.data.FollowEntity
 import com.example.data.LikeEntity
 import com.example.data.PostEntity
 import com.example.data.ReelCategoryEntity
 import com.example.data.ReelEntity
+import com.example.data.ReelLikeEntity
+import com.example.data.ReelViewEntity
+import com.example.data.ReelWatchHistoryEntity
 import com.example.data.SavedPostEntity
 import com.example.data.UserEntity
 import com.example.data.VeloDao
 import com.vibegram.app.core.network.SupabaseClientProvider
 import com.vibegram.app.core.session.SessionManager
 import com.vibegram.app.core.session.SyncBackendMode
+import com.vibegram.app.data.model.ContentReportDto
+import com.vibegram.app.data.model.CreatorStatisticsDto
 import com.vibegram.app.data.model.FollowDto
 import com.vibegram.app.data.model.PostDto
 import com.vibegram.app.data.model.PostLikeDto
 import com.vibegram.app.data.model.ProfileDto
 import com.vibegram.app.data.model.ReelCategoryDto
 import com.vibegram.app.data.model.ReelDto
+import com.vibegram.app.data.model.ReelLikeDto
+import com.vibegram.app.data.model.ReelViewDto
+import com.vibegram.app.data.model.ReelWatchHistoryDto
 import com.vibegram.app.data.model.SavedPostDto
 import com.vibegram.app.data.model.SyncResult
+import com.vibegram.app.data.model.TrendingReelDto
 import com.vibegram.app.data.model.toDto
 import com.vibegram.app.data.model.toEntity
 import kotlinx.coroutines.flow.Flow
@@ -288,6 +298,169 @@ class FeedAndReelsRepository(
                 ),
             )
         }
+    }
+
+    /**
+     * Cursor-paginated remote Reels fetch honoring category filter and caching valid rows into Room.
+     */
+    suspend fun fetchReelsPage(
+        lastCreatedAtMs: Long = Long.MAX_VALUE,
+        lastReelId: String = "",
+        categoryId: String? = null,
+        pageSize: Int = 6,
+    ): Result<List<ReelEntity>> {
+        if (!canUseRemote()) {
+            val local = if (!categoryId.isNullOrBlank()) {
+                dao.getReelsPageByCategory(categoryId, lastCreatedAtMs, lastReelId, pageSize)
+            } else {
+                dao.getReelsPage(lastCreatedAtMs, lastReelId, pageSize)
+            }
+            return Result.success(local)
+        }
+        refreshSessionIfNeeded()
+
+        val params = buildMap {
+            put("select", "*")
+            put("is_removed", "eq.false")
+            if (!categoryId.isNullOrBlank()) put("category_id", "eq.$categoryId")
+            if (lastCreatedAtMs < Long.MAX_VALUE) {
+                if (lastReelId.isNotBlank()) {
+                    put("or", "(created_at_ms.lt.$lastCreatedAtMs,and(created_at_ms.eq.$lastCreatedAtMs,id.lt.$lastReelId))")
+                } else {
+                    put("created_at_ms", "lt.$lastCreatedAtMs")
+                }
+            }
+            put("order", "created_at_ms.desc,id.desc")
+            put("limit", pageSize.coerceIn(1, 50).toString())
+        }
+
+        return supabase.selectList(
+            table = "reels",
+            elementClass = ReelDto::class.java,
+            queryParams = params,
+        ).map { dtos ->
+            val entities = mutableListOf<ReelEntity>()
+            dtos.forEach { dto ->
+                if (dao.getUserById(dto.creatorId) != null) {
+                    val entity = dto.toEntity()
+                    dao.upsertReel(entity)
+                    entities.add(entity)
+                }
+            }
+            entities
+        }
+    }
+
+    suspend fun syncTrendingFromRemote(limit: Int = 50): Result<Int> {
+        if (!canUseRemote()) return Result.success(0)
+        refreshSessionIfNeeded()
+        return supabase.selectList(
+            table = "trending_reels",
+            elementClass = TrendingReelDto::class.java,
+            queryParams = mapOf(
+                "select" to "*",
+                "order" to "is_pinned_trending.desc,trending_score.desc",
+                "limit" to limit.toString(),
+            ),
+        ).map { items ->
+            var synced = 0
+            items.forEach { dto ->
+                if (dao.getReelById(dto.reelId) != null) {
+                    dao.upsertTrendingReel(dto.toEntity())
+                    synced++
+                }
+            }
+            synced
+        }
+    }
+
+    suspend fun syncCreatorStatsFromRemote(limit: Int = 100): Result<Int> {
+        if (!canUseRemote()) return Result.success(0)
+        refreshSessionIfNeeded()
+        return supabase.selectList(
+            table = "creator_statistics",
+            elementClass = CreatorStatisticsDto::class.java,
+            queryParams = mapOf(
+                "select" to "*",
+                "order" to "is_featured.desc,total_views.desc",
+                "limit" to limit.toString(),
+            ),
+        ).map { items ->
+            var synced = 0
+            items.forEach { dto ->
+                if (dao.getUserById(dto.creatorId) != null) {
+                    dao.upsertCreatorStatistics(dto.toEntity())
+                    synced++
+                }
+            }
+            synced
+        }
+    }
+
+    suspend fun syncReelViewHybrid(view: ReelViewEntity): Result<Unit> {
+        dao.upsertReelView(view)
+        if (!canUseRemote()) return Result.success(Unit)
+        refreshSessionIfNeeded()
+        return supabase.insert(
+            table = "reel_views",
+            payload = view.toDto(),
+            payloadClass = ReelViewDto::class.java,
+            upsert = true,
+            onConflict = "reel_id,viewer_id",
+        ).map { Unit }
+    }
+
+    suspend fun syncWatchHistoryHybrid(entry: ReelWatchHistoryEntity): Result<Unit> {
+        dao.insertWatchHistory(entry)
+        if (!canUseRemote()) return Result.success(Unit)
+        refreshSessionIfNeeded()
+        return supabase.insert(
+            table = "reel_watch_history",
+            payload = entry.toDto(),
+            payloadClass = ReelWatchHistoryDto::class.java,
+            upsert = true,
+            onConflict = "id",
+        ).map { Unit }
+    }
+
+    suspend fun syncReelLikeHybrid(reelId: String, userId: String, shouldLike: Boolean): Result<Unit> {
+        if (shouldLike) {
+            dao.insertReelLike(ReelLikeEntity(reelId = reelId, userId = userId))
+        } else {
+            dao.deleteReelLike(reelId = reelId, userId = userId)
+        }
+        if (!canUseRemote()) return Result.success(Unit)
+        refreshSessionIfNeeded()
+        return if (shouldLike) {
+            supabase.insert(
+                table = "reel_likes",
+                payload = ReelLikeDto(reelId = reelId, userId = userId),
+                payloadClass = ReelLikeDto::class.java,
+                upsert = true,
+                onConflict = "reel_id,user_id",
+            ).map { Unit }
+        } else {
+            supabase.delete(
+                table = "reel_likes",
+                queryParams = mapOf(
+                    "reel_id" to "eq.$reelId",
+                    "user_id" to "eq.$userId",
+                ),
+            )
+        }
+    }
+
+    suspend fun syncContentReportHybrid(report: ContentReportEntity): Result<Unit> {
+        dao.insertContentReport(report)
+        if (!canUseRemote()) return Result.success(Unit)
+        refreshSessionIfNeeded()
+        return supabase.insert(
+            table = "content_reports",
+            payload = report.toDto(),
+            payloadClass = ContentReportDto::class.java,
+            upsert = true,
+            onConflict = "id",
+        ).map { Unit }
     }
 
     suspend fun uploadMediaToSupabase(

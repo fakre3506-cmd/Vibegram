@@ -849,6 +849,15 @@ interface VeloDao {
     @Query("SELECT COUNT(*) FROM saved_posts WHERE postId = :postId")
     suspend fun countSavesForPost(postId: String): Int
 
+    @Query("SELECT * FROM saved_posts")
+    fun observeAllSavedPosts(): Flow<List<SavedPostEntity>>
+
+    @Query("SELECT COUNT(*) FROM comments WHERE postId = :postId")
+    suspend fun countCommentsForPost(postId: String): Int
+
+    @Query("SELECT * FROM reels WHERE isRemoved = 0 AND createdAt > :sinceCreatedAt ORDER BY createdAt DESC, id DESC LIMIT :limit")
+    suspend fun getReelsAfterTimestamp(sinceCreatedAt: Long, limit: Int = 20): List<ReelEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertWatchHistory(entry: ReelWatchHistoryEntity)
 
