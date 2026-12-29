@@ -1,4 +1,18 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.util.Properties
+
+val localProperties = Properties().apply {
+  val localPropertiesFile = rootProject.file("local.properties")
+  if (localPropertiesFile.isFile) {
+    localPropertiesFile.inputStream().use { load(it) }
+  }
+}
+
+fun resolveLocalConfig(key: String, defaultValue: String = ""): String =
+  (localProperties.getProperty(key) ?: System.getenv(key) ?: defaultValue)
+    .trim()
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
 
 plugins {
   alias(libs.plugins.android.application)
@@ -20,6 +34,14 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+    buildConfigField("String", "SUPABASE_URL", "\"${resolveLocalConfig("SUPABASE_URL")}\"")
+    buildConfigField("String", "SUPABASE_ANON_KEY", "\"${resolveLocalConfig("SUPABASE_ANON_KEY")}\"")
+    buildConfigField(
+      "String",
+      "SUPABASE_STORAGE_BUCKET",
+      "\"${resolveLocalConfig("SUPABASE_STORAGE_BUCKET", "vibegram-media")}\"",
+    )
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,

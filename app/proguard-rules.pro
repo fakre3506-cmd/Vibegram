@@ -31,3 +31,9 @@
 
 # Preserve BuildConfig fields
 -keep class com.example.BuildConfig { *; }
+
+# VibeGram hybrid Supabase layer & models
+-keepclassmembers class com.vibegram.app.data.model.** { *; }
+-keepclassmembers class com.vibegram.app.core.config.** { *; }
+-keepclassmembers class com.vibegram.app.core.network.** { *; }
+
